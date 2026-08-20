@@ -1,0 +1,28 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# dependencies
+node_modules/
+backend/node_modules/
+collector/node_modules/
+
+# frontend build (root-level frontend)
+dist/
+.vite/
+
+# database — real developer data, never committed
+backend/data/*.sqlite
+backend/data/*.sqlite-shm
+backend/data/*.sqlite-wal
+
+# collector output
+devscope-payload.json
+collector/*.json
+!collector/package.json
+
+# os / editor
+.DS_Store
+Thumbs.db
+*.log

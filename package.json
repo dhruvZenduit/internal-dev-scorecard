@@ -1,0 +1,27 @@
+{
+  "name": "zenduit-devscope",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ZenduIT DevScope — internal developer assessment dashboard (frontend lives in the repo root)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "backend": "npm --prefix backend run dev",
+    "seed": "npm --prefix backend run seed"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "@simplewebauthn/browser": "^13.1.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.0.7"
+  }
+}

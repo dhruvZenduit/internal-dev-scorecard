@@ -1,0 +1,17 @@
+{
+  "name": "@devscope/collector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local collector — reads Claude session logs + git metadata and uploads them. No API key, no dependencies.",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "devscope-collect": "collect.js"
+  },
+  "scripts": {
+    "collect": "node collect.js",
+    "help": "node collect.js --help"
+  }
+}

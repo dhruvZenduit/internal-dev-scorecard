@@ -1,0 +1,26 @@
+{
+  "name": "@devscope/backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ZenduIT DevScope backend — upload intake, 4-stage scoring pipeline, dashboard API",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/app.js",
+    "dev": "node --watch src/app.js",
+    "seed": "node src/seed.js",
+    "seed:reset": "node src/seed.js --reset"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.71.0",
+    "@simplewebauthn/server": "^13.1.1",
+    "better-sqlite3": "^11.10.0",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0"
+  }
+}

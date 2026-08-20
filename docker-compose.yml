@@ -1,0 +1,30 @@
+# Single container: Express + the built root frontend + one SQLite file.
+# Build context is the repo root because the frontend lives there.
+services:
+  devscope:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: zenduit-devscope:0.1.0
+    container_name: devscope
+    restart: unless-stopped
+    # Bound to loopback: the office Mac Mini does not expose this port to the
+    # network. Remote access during prototyping goes through Cloudflare Tunnel.
+    ports:
+      - "127.0.0.1:4000:4000"
+    env_file:
+      - backend/.env
+    environment:
+      NODE_ENV: production
+      SERVE_STATIC: "true"
+      DB_FILE: /data/devscope.sqlite
+    volumes:
+      - devscope-data:/data
+      # Architecture standards are read at startup; mount them so Andre's edits
+      # do not need an image rebuild.
+      - ./backend/standards:/app/backend/standards:ro
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  devscope-data:
