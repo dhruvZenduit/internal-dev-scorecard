@@ -10,29 +10,51 @@ and the root `package.json` are the React/Vite dashboard. `backend/` and `collec
 are separate subprojects with their own `package.json`.
 
 ```
-.                        React + Vite dashboard (root package.json)
+.                        React + Vite dashboard — JavaScript (root package.json)
 ├── src/                 pages/, components/, lib/
-├── backend/             Express API, 4-stage scoring pipeline, SQLite
-├── collector/           local session-log + git collector (no dependencies)
+├── backend/             Express API, 4-stage scoring pipeline, SQLite — TypeScript
+│   ├── src/             *.ts sources (types.ts holds every row + pipeline shape)
+│   └── dist/            compiled output, gitignored — what production runs
+├── collector/           local session-log + git collector — JavaScript, no dependencies
 └── docker-compose.yml   one container, one SQLite file
 ```
+
+**The backend is TypeScript** (strict mode, ESM, `NodeNext` resolution). The
+frontend and the collector stay plain JavaScript: the collector deliberately has
+zero dependencies and no build step, so a developer can read the one file that
+runs on their machine before running it.
 
 ## Run it locally
 
 Two terminals. Node 20+.
 
 ```bash
-# 1 — backend
+# 1 — backend (TypeScript)
 cd backend
 cp .env.example .env          # fill in ANTHROPIC_API_KEY and COLLECTOR_TOKEN
 npm install
 npm run seed                  # mock data + demo account (needs DEMO_MODE=true)
-npm run dev                   # http://localhost:4000
+npm run dev                   # tsx watch — http://localhost:4000
 
 # 2 — frontend (repo root)
 npm install
 npm run dev                   # http://localhost:5173
 ```
+
+Backend scripts:
+
+| Script | What it does |
+|---|---|
+| `npm run dev` | `tsx watch src/app.ts` — runs the TypeScript directly, restarts on change |
+| `npm run typecheck` | `tsc --noEmit`; the gate to run before committing |
+| `npm run build` | `tsc` into `dist/`, then copies `db/schema.sql` beside the output |
+| `npm start` | `node dist/app.js` — what the container runs; needs a build first |
+| `npm run seed` / `seed:reset` | mock data via `tsx` (`seed:prod` runs the compiled copy) |
+| `npm run clean` | removes `dist/` |
+
+`schema.sql` is read at runtime relative to the running module, so
+`scripts/copy-assets.mjs` places it in `dist/db/` during the build — that one
+copy step is why `npm start` needs `npm run build` first.
 
 The Vite dev server proxies `/api` to `http://localhost:4000`, so the browser only
 ever talks to one origin. Point it elsewhere with `DEVSCOPE_BACKEND`.
@@ -102,11 +124,11 @@ node collect.js --project Zenduone --repo ../zenduone --role feature \
 
 **Task size** is taken from `--session`/payload if supplied, otherwise inferred:
 `small` ≤ 15 turns and ≤ 50 changed lines, `medium` ≤ 50 turns and ≤ 400 lines,
-`large` beyond that. Change it in `backend/src/routes/upload.js` (`inferTier`).
+`large` beyond that. Change it in `backend/src/routes/upload.ts` (`inferTier`).
 
 ## The scoring pipeline
 
-`backend/src/services/scoring.js` runs the four stages from the PRD against
+`backend/src/services/scoring.ts` runs the four stages from the PRD against
 `claude-opus-5` with adaptive thinking and structured (`json_schema`) output, so
 every stage returns validated JSON rather than prose to parse:
 
@@ -118,7 +140,7 @@ every stage returns validated JSON rather than prose to parse:
    passive.
 4. **Episode Scoring** — the only stage that emits scores or coaching notes.
 
-Prompts live in `backend/src/services/prompts.js`; the calibration rules (7 is
+Prompts live in `backend/src/services/prompts.ts`; the calibration rules (7 is
 solid and unremarkable, 9+ is rare, no halo across axes) and the role-aware rules
 (feature work expects visible planning, bug fixes do not) are in that file.
 
@@ -179,6 +201,12 @@ SQLite via `better-sqlite3`, one file at `backend/data/devscope.sqlite`
 (idempotency + status), `pipeline_stages` (audit trail), `decisions`, and the auth
 tables (`users`, `webauthn_credentials`, `webauthn_challenges`, `auth_sessions`).
 
+Row types live in `backend/src/types.ts` and mirror `schema.sql` one-for-one — a
+type there that drifts from the SQL is a bug, so change both together.
+`better-sqlite3` hands back `unknown`, so every query goes through the typed
+`one<T>()` / `all<T>()` / `run()` helpers in `services/db.ts` and names the row
+shape it expects; those helpers also cache prepared statements.
+
 Back it up by copying the one file. It is gitignored.
 
 ## Deploy on the Mac Mini
@@ -188,6 +216,11 @@ cp backend/.env.example backend/.env     # fill it in; set RP_ID/ORIGIN to the r
 docker compose up -d --build
 docker compose logs -f devscope
 ```
+
+The image is built in four stages: the root frontend, `tsc` for the backend, a
+production-only `npm install`, then a runtime stage that copies just
+`backend/dist`, production `node_modules`, the standards file, and the built
+frontend. **No TypeScript, `tsc`, or `tsx` ships in the runtime image.**
 
 The container binds to `127.0.0.1:4000` only. For remote access while
 prototyping, run Cloudflare Tunnel against `http://localhost:4000` and set

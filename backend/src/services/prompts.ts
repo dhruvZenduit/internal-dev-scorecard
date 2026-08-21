@@ -1,6 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type {
+  DecisionsOutput,
+  EpisodeMeta,
+  GitMetadata,
+  NarrativeOutput,
+  RoleType,
+} from '../types.js';
+
+/** A system + user pair ready to hand to the Messages API. */
+export interface PromptPair {
+  system: string;
+  user: string;
+}
+
+/** JSON Schema handed to `output_config.format`; kept loose on purpose. */
+export type JsonSchema = Record<string, unknown>;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const STANDARDS_PATH = path.join(here, '..', '..', 'standards', 'architecture-standards.md');
@@ -9,8 +25,8 @@ const STANDARDS_PATH = path.join(here, '..', '..', 'standards', 'architecture-st
  * Architecture standards are a plain markdown file, not code, so they can be
  * edited (by Andre, per PRD Phase 3) without a deploy. Read once per process.
  */
-let standardsCache = null;
-export function architectureStandards() {
+let standardsCache: string | null = null;
+export function architectureStandards(): string {
   if (standardsCache === null) {
     try {
       standardsCache = fs.readFileSync(STANDARDS_PATH, 'utf8').trim();
@@ -50,7 +66,7 @@ CALIBRATION (anti-inflation, applies to every axis):
 
 // -------------------------------------------------------------------- schemas
 
-export const NARRATIVE_SCHEMA = {
+export const NARRATIVE_SCHEMA: JsonSchema = {
   type: 'object',
   additionalProperties: false,
   required: ['task_summary', 'human_actions', 'assistant_actions', 'observations', 'inferred_work_type', 'evidence_quality'],
@@ -96,12 +112,12 @@ export const NARRATIVE_SCHEMA = {
   },
 };
 
-export const MERGE_SCHEMA = {
+export const MERGE_SCHEMA: JsonSchema = {
   type: 'object',
   additionalProperties: false,
   required: ['task_summary', 'human_actions', 'assistant_actions', 'observations', 'inferred_work_type', 'evidence_quality', 'span_notes'],
   properties: {
-    ...NARRATIVE_SCHEMA.properties,
+    ...(NARRATIVE_SCHEMA['properties'] as Record<string, unknown>),
     span_notes: {
       type: 'string',
       description: 'How the work developed across sessions: what changed direction, what was abandoned, what was repeated.',
@@ -109,7 +125,7 @@ export const MERGE_SCHEMA = {
   },
 };
 
-export const DECISIONS_SCHEMA = {
+export const DECISIONS_SCHEMA: JsonSchema = {
   type: 'object',
   additionalProperties: false,
   required: ['decisions', 'genuine_count', 'passive_count'],
@@ -150,7 +166,7 @@ export const DECISIONS_SCHEMA = {
   },
 };
 
-export const EPISODE_SCHEMA = {
+export const EPISODE_SCHEMA: JsonSchema = {
   type: 'object',
   additionalProperties: false,
   required: ['efficiency', 'direction', 'code_quality', 'user_focus', 'planning', 'overall_score', 'confidence', 'axis_reasoning', 'coaching_notes', 'standards_adherence'],
@@ -208,7 +224,15 @@ export const EPISODE_SCHEMA = {
 // -------------------------------------------------------------------- prompts
 
 /** Stage 1 — Session Narrative Analyzer. */
-export function narrativePrompt({ session, transcript, git }) {
+export function narrativePrompt({
+  session,
+  transcript,
+  git,
+}: {
+  session: EpisodeMeta;
+  transcript: string;
+  git: GitMetadata | GitMetadata[];
+}): PromptPair {
   return {
     system: `You are the Session Narrative Analyzer for an internal engineering audit at ZenduIT.
 Your job is to produce a factual record of one Claude Code session: what the developer decided, and what the assistant did on its own.
@@ -229,7 +253,15 @@ Produce the narrative record.`,
 }
 
 /** Stage 2 — Narrative Merge (only runs when work spans multiple sessions). */
-export function mergePrompt({ narratives, roleType, projectName }) {
+export function mergePrompt({
+  narratives,
+  roleType,
+  projectName,
+}: {
+  narratives: NarrativeOutput[];
+  roleType: RoleType;
+  projectName: string;
+}): PromptPair {
   return {
     system: `You are the Narrative Merge stage of an internal engineering audit at ZenduIT.
 You receive several per-session narrative records for one developer working on one project, in chronological order.
@@ -245,7 +277,13 @@ Produce the merged record.`,
 }
 
 /** Stage 3 — Decision Classifier. */
-export function decisionsPrompt({ transcript, roleType }) {
+export function decisionsPrompt({
+  transcript,
+  roleType,
+}: {
+  transcript: string;
+  roleType: RoleType;
+}): PromptPair {
   return {
     system: `You are the Decision Classifier for an internal engineering audit at ZenduIT.
 Walk the transcript in order and identify every point where the developer influenced the outcome.
@@ -267,7 +305,17 @@ Classify every decision point.`,
 }
 
 /** Stage 4 — Episode Scoring. */
-export function episodePrompt({ narrative, decisions, session, git }) {
+export function episodePrompt({
+  narrative,
+  decisions,
+  session,
+  git,
+}: {
+  narrative: NarrativeOutput;
+  decisions: DecisionsOutput;
+  session: EpisodeMeta;
+  git: GitMetadata | GitMetadata[];
+}): PromptPair {
   return {
     system: `You are the Episode Scoring stage of an internal engineering audit at ZenduIT.
 You score one episode of work on five axes, from 1 to 10, in increments of 0.5.

@@ -8,8 +8,9 @@ node_modules/
 backend/node_modules/
 collector/node_modules/
 
-# frontend build (root-level frontend)
+# builds: root frontend, and the compiled TypeScript backend
 dist/
+backend/dist/
 .vite/
 
 # database — real developer data, never committed
@@ -26,3 +27,6 @@ collector/*.json
 .DS_Store
 Thumbs.db
 *.log
+
+# typescript incremental build info
+*.tsbuildinfo

@@ -5,7 +5,20 @@ import 'dotenv/config';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const backendRoot = path.join(here, '..');
 
-const bool = (v, fallback) => (v === undefined ? fallback : /^(1|true|yes|on)$/i.test(v));
+const bool = (v: string | undefined, fallback: boolean): boolean =>
+  v === undefined ? fallback : /^(1|true|yes|on)$/i.test(v);
+
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+const effort = (v: string | undefined): Effort => {
+  const candidate = (v || 'high') as Effort;
+  if (!EFFORTS.includes(candidate)) {
+    throw new Error(`DEVSCOPE_EFFORT must be one of ${EFFORTS.join(', ')} — got "${v}".`);
+  }
+  return candidate;
+};
 
 export const config = {
   env: process.env.NODE_ENV || 'development',
@@ -16,7 +29,7 @@ export const config = {
   // Scoring engine. The key lives here and only here — never on a dev machine.
   anthropicApiKey: process.env.ANTHROPIC_API_KEY || '',
   model: process.env.DEVSCOPE_MODEL || 'claude-opus-5',
-  effort: process.env.DEVSCOPE_EFFORT || 'high',
+  effort: effort(process.env.DEVSCOPE_EFFORT),
 
   // Shared secret the collector sends as `Authorization: Bearer <token>`.
   collectorToken: process.env.COLLECTOR_TOKEN || '',
@@ -32,7 +45,7 @@ export const config = {
 
   // Demo account: a passkey-free sign-in for showing the dashboard to people who
   // have no credential enrolled. Off unless DEMO_MODE is explicitly true, and
-  // refused outright once real audit data is present (see routes/auth.js).
+  // refused outright once real audit data is present (see routes/auth.ts).
   demoMode: bool(process.env.DEMO_MODE, false),
   demoEmail: (process.env.DEMO_EMAIL || 'demo@devscope.local').toLowerCase(),
   demoName: process.env.DEMO_NAME || 'Demo reviewer',
@@ -45,6 +58,6 @@ export const config = {
   // Serve the built frontend (root `dist/`) from Express. On in the container.
   serveStatic: bool(process.env.SERVE_STATIC, false),
   staticDir: process.env.STATIC_DIR || path.join(backendRoot, '..', 'dist'),
-};
+} as const;
 
 export const cookieName = 'devscope_session';

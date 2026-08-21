@@ -1,4 +1,5 @@
 import express from 'express';
+import type { Express, NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
@@ -11,7 +12,7 @@ import { authRouter } from './routes/auth.js';
 import { uploadRouter } from './routes/upload.js';
 import { dataRouter } from './routes/developers.js';
 
-export function createApp() {
+export function createApp(): Express {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1); // behind the Cloudflare Tunnel while prototyping
@@ -39,15 +40,15 @@ export function createApp() {
   app.use(cookieParser());
   app.use(attachUser);
 
-  app.get('/api/health', (_req, res) =>
+  app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       scoring_configured: Boolean(config.anthropicApiKey),
       collector_configured: Boolean(config.collectorToken),
       auth_enabled: config.authEnabled,
       model: config.model,
-    })
-  );
+    });
+  });
 
   app.use(
     '/api/auth',
@@ -63,18 +64,20 @@ export function createApp() {
 
   if (config.serveStatic && fs.existsSync(config.staticDir)) {
     app.use(express.static(config.staticDir, { index: false }));
-    app.get(/^\/(?!api\/).*/, (_req, res) =>
-      res.sendFile(path.join(config.staticDir, 'index.html'))
-    );
+    app.get(/^\/(?!api\/).*/, (_req, res) => {
+      res.sendFile(path.join(config.staticDir, 'index.html'));
+    });
   }
 
-  app.use((_req, res) => res.status(404).json({ error: 'Not found.' }));
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'Not found.' });
+  });
 
-  // eslint-disable-next-line no-unused-vars
-  app.use((err, _req, res, _next) => {
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     console.error('[error]', err);
-    const status = err.status || (err.code === 'NO_API_KEY' ? 503 : 500);
-    res.status(status).json({ error: err.message || 'Internal error.' });
+    const e = err as { status?: number; code?: string; message?: string };
+    const status = e.status ?? (e.code === 'NO_API_KEY' ? 503 : 500);
+    res.status(status).json({ error: e.message ?? 'Internal error.' });
   });
 
   return app;
@@ -97,7 +100,7 @@ if (process.env.NODE_ENV !== 'test') {
 
   // A busy port is an ordinary operator situation, not a crash: say what is
   // wrong and how to fix it instead of emitting an unhandled 'error' event.
-  server.on('error', (err) => {
+  server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
       console.error(`\nPort ${config.port} is already in use, so the backend did not start.`);
       console.error('Something else — most often an earlier DevScope run — is still holding it.\n');
@@ -116,7 +119,7 @@ if (process.env.NODE_ENV !== 'test') {
   // Clean shutdown so the SQLite file is closed properly on Ctrl-C and on
   // `docker stop` — an interrupted write is how a WAL database gets ugly.
   let shuttingDown = false;
-  const shutdown = (signal) => {
+  const shutdown = (signal: string): void => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`\n${signal} received — shutting down.`);

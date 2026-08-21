@@ -12,20 +12,48 @@
  */
 import { config } from './config.js';
 import {
-  db,
+  one,
+  run,
   upsertDeveloper,
   upsertProject,
   insertSession,
   saveScore,
   saveStage,
   saveDecisions,
+  type DecisionInput,
 } from './services/db.js';
+import { AXIS_KEYS, AXIS_WEIGHTS } from './types.js';
+import type {
+  Axes,
+  AxisKey,
+  CoachingNote,
+  Confidence,
+  DecisionKind,
+  ProjectRow,
+  RoleType,
+  TaskTier,
+  UserRow,
+} from './types.js';
+
+/** One mock developer: a distinct story rather than a random score spread. */
+interface CastMember {
+  name: string;
+  email: string;
+  roleType: RoleType;
+  story: string;
+  base: Axes;
+  drift: number;
+  sessions: number;
+  projects: string[];
+  noteKeys: string[];
+  forceConfidence?: Confidence;
+}
 
 const reset = process.argv.includes('--reset');
 
 if (reset) {
   for (const t of ['decisions', 'pipeline_stages', 'scores', 'uploads', 'sessions', 'developers', 'projects']) {
-    db.prepare(`DELETE FROM ${t}`).run();
+    run(`DELETE FROM ${t}`);
   }
   console.log('Cleared audit data (enrolled passkeys left intact).');
 }
@@ -40,13 +68,15 @@ const projects = [
   { name: 'Internal tooling', description: 'Scripts, dashboards, team utilities' },
 ].map(upsertProject);
 
-const projectByName = Object.fromEntries(projects.map((p) => [p.name, p]));
+const projectByName: Record<string, ProjectRow> = Object.fromEntries(
+  projects.map((p) => [p.name, p])
+);
 
 /**
  * Each mock developer is a distinct story, so the dashboard shows the cases
  * leadership actually has to tell apart — not six variations of "fine".
  */
-const CAST = [
+const CAST: CastMember[] = [
   {
     name: 'Demo Alpha',
     email: 'demo.alpha@example.invalid',
@@ -117,7 +147,7 @@ const CAST = [
   },
 ];
 
-const NOTES = {
+const NOTES: Record<string, CoachingNote> = {
   planning: {
     point:
       'The migration ran before the approach was written down — the first plan in the session appears after the schema had already changed.',
@@ -164,7 +194,7 @@ const NOTES = {
   },
 };
 
-const DECISION_POOL = {
+const DECISION_POOL: Record<DecisionKind, Array<Omit<DecisionInput, 'kind'>>> = {
   genuine: [
     { category: 'caught_bug', summary: 'Spotted that the retry wrapper discarded the original error', evidence: '"wait, that catch loses the cause — we need the stack"' },
     { category: 'redirected_approach', summary: 'Rejected a new table in favour of an existing relation', evidence: '"we already have that join, use it instead of a new table"' },
@@ -182,7 +212,7 @@ const DECISION_POOL = {
   ],
 };
 
-const SUMMARIES = {
+const SUMMARIES: Record<TaskTier, string[]> = {
   small: [
     'Corrected an off-by-one in the pagination helper.',
     'Fixed a timezone conversion in the daily summary job.',
@@ -200,7 +230,7 @@ const SUMMARIES = {
   ],
 };
 
-const TIERS = ['small', 'medium', 'large'];
+const TIERS: TaskTier[] = ['small', 'medium', 'large'];
 
 // Deterministic pseudo-random: repeated seeds produce a stable-looking team.
 let seedState = 20260820;
@@ -208,16 +238,17 @@ const rand = () => {
   seedState = (seedState * 1103515245 + 12345) % 2147483648;
   return seedState / 2147483648;
 };
-const pick = (arr) => arr[Math.floor(rand() * arr.length)];
-const half = (n) => Math.round(n * 2) / 2;
+const pick = <T,>(arr: T[]): T => arr[Math.floor(rand() * arr.length)]!;
+const half = (n: number): number => Math.round(n * 2) / 2;
 // Capped at 9: the scoring prompt calls 9+ exceptional and rare, so mock data
 // must not casually sit there and reset everyone's expectations.
-const clamp = (n) => Math.min(9, Math.max(1, n));
-const jitter = (base, spread) => clamp(half(base + (rand() - 0.5) * spread));
+const clamp = (n: number): number => Math.min(9, Math.max(1, n));
+const jitter = (base: number, spread: number): number =>
+  clamp(half(base + (rand() - 0.5) * spread));
 
-const WEIGHTS = { direction: 0.25, code_quality: 0.25, planning: 0.2, efficiency: 0.15, user_focus: 0.15 };
-const overallOf = (axes) =>
-  Math.round(Object.entries(WEIGHTS).reduce((sum, [k, w]) => sum + axes[k] * w, 0) * 10) / 10;
+// Weights live in types.ts so the seed and the real pipeline cannot disagree.
+const overallOf = (axes: Axes): number =>
+  Math.round(AXIS_KEYS.reduce((sum, k: AxisKey) => sum + axes[k] * AXIS_WEIGHTS[k], 0) * 10) / 10;
 
 const start = new Date('2026-05-04T09:15:00Z').getTime();
 const DAY = 86_400_000;
@@ -252,12 +283,11 @@ for (const person of CAST) {
     const isFailed = person.email.startsWith('demo.charlie') && i === person.sessions - 1;
     const isInflight = person.email.startsWith('demo.echo') && i === person.sessions - 1;
 
-    db.prepare(
+    run(
       `INSERT INTO uploads
          (developer_id, project_id, session_id, source_hash, collector_version,
           transcript_turns, lines_changed, status, error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       dev.id,
       project.id,
       sessionId,
@@ -282,7 +312,7 @@ for (const person of CAST) {
 
     const drift = person.drift * i;
     const roleBonus = person.roleType === 'bugfix' ? 0.5 : 0; // light planning is fine for bug fixes
-    const axes = {
+    const axes: Axes = {
       efficiency: jitter(person.base.efficiency + drift, 1.2),
       direction: jitter(person.base.direction + drift, 1.2),
       code_quality: jitter(person.base.code_quality + drift, 1.2),
@@ -291,26 +321,26 @@ for (const person of CAST) {
     };
     const overall = overallOf(axes);
 
-    const confidence =
-      person.forceConfidence || (tier === 'small' && rand() < 0.35 ? 'medium' : rand() < 0.8 ? 'high' : 'medium');
+    const confidence: Confidence =
+      person.forceConfidence ??
+      (tier === 'small' && rand() < 0.35 ? 'medium' : rand() < 0.8 ? 'high' : 'medium');
 
     // Weaker sessions carry more coaching points, capped at three.
     const noteCount = overall < 6 ? 3 : overall < 7.2 ? 2 : 1;
     const keys = [...person.noteKeys, 'silent_catch', 'scope'];
-    const notes = [];
-    for (let k = 0; k < noteCount; k += 1) notes.push(NOTES[keys[(i + k) % keys.length]]);
+    const notes: CoachingNote[] = [];
+    for (let k = 0; k < noteCount; k += 1) notes.push(NOTES[keys[(i + k) % keys.length]!]!);
 
     saveScore(sessionId, { ...axes, overall_score: overall, confidence, coaching_notes: notes });
 
     // Genuine decisions track Direction; passive agreement fills the rest.
     const genuineCount = Math.max(0, Math.round((axes.direction - 5) / 1.1));
     const passiveCount = Math.max(1, 6 - genuineCount);
-    const decisions = [
-      ...DECISION_POOL.genuine.slice(0, genuineCount).map((d) => ({ ...d, kind: 'genuine' })),
-      ...DECISION_POOL.passive.slice(0, Math.min(passiveCount, DECISION_POOL.passive.length)).map((d) => ({
-        ...d,
-        kind: 'passive',
-      })),
+    const decisions: DecisionInput[] = [
+      ...DECISION_POOL.genuine.slice(0, genuineCount).map((d) => ({ ...d, kind: 'genuine' as const })),
+      ...DECISION_POOL.passive
+        .slice(0, Math.min(passiveCount, DECISION_POOL.passive.length))
+        .map((d) => ({ ...d, kind: 'passive' as const })),
     ];
     saveDecisions(sessionId, decisions);
 
@@ -347,7 +377,7 @@ for (const person of CAST) {
         confidence,
         coaching_notes: notes,
         axis_reasoning: Object.fromEntries(
-          Object.keys(axes).map((k) => [k, `Mock reasoning for ${k.replace('_', ' ')} at ${axes[k]}.`])
+          AXIS_KEYS.map((k: AxisKey) => [k, `Mock reasoning for ${k.replace('_', ' ')} at ${axes[k]}.`])
         ),
         standards_adherence: [
           { standard: 'Module boundaries', verdict: axes.code_quality >= 7 ? 'followed' : 'violated', evidence: 'mock' },
@@ -362,9 +392,10 @@ for (const person of CAST) {
 
 // The demo dashboard user, so the passkey-free sign-in has an account to land on.
 if (config.demoMode) {
-  const existing = db.prepare('SELECT * FROM users WHERE email = ?').get(config.demoEmail);
+  const existing = one<UserRow>('SELECT * FROM users WHERE email = ?', config.demoEmail);
   if (!existing) {
-    db.prepare('INSERT INTO users (email, display_name, viewer_role) VALUES (?, ?, ?)').run(
+    run(
+      'INSERT INTO users (email, display_name, viewer_role) VALUES (?, ?, ?)',
       config.demoEmail,
       config.demoName,
       'coach'
@@ -375,16 +406,14 @@ if (config.demoMode) {
   console.log('DEMO_MODE is off, so no demo account was created. Set DEMO_MODE=true in backend/.env to enable it.');
 }
 
-const counts = db
-  .prepare(
-    `SELECT (SELECT COUNT(*) FROM developers) AS developers,
+const counts = one<Record<string, number>>(
+  `SELECT (SELECT COUNT(*) FROM developers) AS developers,
             (SELECT COUNT(*) FROM projects) AS projects,
             (SELECT COUNT(*) FROM sessions) AS sessions,
             (SELECT COUNT(*) FROM scores) AS scores,
             (SELECT COUNT(*) FROM decisions) AS decisions,
             (SELECT COUNT(*) FROM pipeline_stages) AS pipeline_stages`
-  )
-  .get();
+);
 
 console.log('Seeded mock data:', counts);
 console.log(

@@ -1,0 +1,12 @@
+# Never ship secrets or local state into the build context
+.env
+.env.*
+!.env.example
+backend/data
+**/node_modules
+dist
+backend/dist
+.git
+.vite
+*.log
+devscope-payload.json
