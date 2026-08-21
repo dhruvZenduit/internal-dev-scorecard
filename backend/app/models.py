@@ -16,7 +16,7 @@ Confidence = Literal["high", "medium", "low"]
 UploadStatus = Literal["received", "scored", "failed"]
 StageName = Literal["narrative", "merge", "decisions", "episode"]
 DecisionKind = Literal["genuine", "passive"]
-ViewerRole = Literal["leadership", "coach"]
+ViewerRole = Literal["admin", "leadership", "coach"]
 ChallengeKind = Literal["registration", "authentication"]
 AxisKey = Literal["efficiency", "direction", "code_quality", "user_focus", "planning"]
 

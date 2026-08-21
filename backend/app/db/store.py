@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Final, NamedTuple
 
 from app.config import config
+from app.db.migrate import apply_migrations
 from app.models import CoachingNote, RoleType, ScoreInput, StageName, TaskTier
 
 SCHEMA_PATH: Final = Path(__file__).resolve().parent / "schema.sql"
@@ -39,6 +40,9 @@ db.row_factory = sqlite3.Row
 with _lock:
     db.execute("PRAGMA journal_mode = WAL")
     db.execute("PRAGMA foreign_keys = ON")
+    # Older databases first: schema.sql adds columns to tables it will not
+    # recreate, so its own indexes would reference columns that are not there yet.
+    apply_migrations(db)
     db.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 

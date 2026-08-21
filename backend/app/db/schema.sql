@@ -12,13 +12,17 @@ CREATE TABLE IF NOT EXISTS developers (
   name TEXT NOT NULL,
   email TEXT UNIQUE NOT NULL,
   role_type TEXT CHECK(role_type IN ('feature', 'bugfix', 'mixed')),
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  -- Archiving hides someone from every view but keeps their audit history.
+  -- Deleting evidence is not something an audit tool should make easy.
+  archived_at DATETIME
 );
 
 CREATE TABLE IF NOT EXISTS projects (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
-  description TEXT
+  description TEXT,
+  archived_at DATETIME
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -86,13 +90,19 @@ CREATE TABLE IF NOT EXISTS decisions (
   evidence TEXT
 );
 
--- Dashboard users (leadership / admin). Developers being audited are rows in
--- `developers` and are not dashboard users — they receive coaching notes only.
+-- Dashboard users. Developers being audited are rows in `developers` and are not
+-- dashboard users — they receive coaching notes only.
+--   admin       reads everything and may change it
+--   leadership  reads everything, changes nothing
+--   coach       reads everything, changes nothing (the demo account lands here)
+-- Only `admin` passes the write guard, so the passkey-free demo door can never
+-- reach a destructive action.
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   email TEXT UNIQUE NOT NULL,
   display_name TEXT NOT NULL,
-  viewer_role TEXT NOT NULL CHECK(viewer_role IN ('leadership', 'coach')) DEFAULT 'leadership',
+  viewer_role TEXT NOT NULL CHECK(viewer_role IN ('admin', 'leadership', 'coach'))
+    DEFAULT 'leadership',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -125,8 +135,57 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
   expires_at INTEGER NOT NULL
 );
 
+-- ------------------------------------------------------------- admin portal
+
+-- The collected payload for one upload, kept so a failed scoring run can be
+-- retried server-side without asking the developer to collect again. Without
+-- this the transcript exists only for the life of the request.
+CREATE TABLE IF NOT EXISTS upload_payloads (
+  upload_id INTEGER PRIMARY KEY REFERENCES uploads(id) ON DELETE CASCADE,
+  payload_json TEXT NOT NULL,
+  bytes INTEGER,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Who changed what. An audit tool that cannot account for its own edits is not
+-- much of an audit tool: every admin write appends here, and nothing deletes it.
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_user_id INTEGER REFERENCES users(id),
+  actor_email TEXT,
+  action TEXT NOT NULL,
+  entity TEXT,
+  entity_id TEXT,
+  detail TEXT,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Single-use passkey enrolment invites, issued from the admin portal so adding a
+-- colleague does not mean editing .env and restarting.
+CREATE TABLE IF NOT EXISTS invites (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT UNIQUE NOT NULL,
+  email TEXT,
+  viewer_role TEXT NOT NULL CHECK(viewer_role IN ('admin', 'leadership', 'coach'))
+    DEFAULT 'leadership',
+  note TEXT,
+  created_by INTEGER REFERENCES users(id),
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  expires_at INTEGER NOT NULL,
+  used_at DATETIME,
+  used_by_email TEXT
+);
+
+-- Applied migration steps, so an existing database is upgraded exactly once.
+CREATE TABLE IF NOT EXISTS migrations (
+  name TEXT PRIMARY KEY,
+  applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_developer ON sessions(developer_id, session_date);
 CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, session_date);
 CREATE INDEX IF NOT EXISTS idx_scores_session ON scores(session_id);
 CREATE INDEX IF NOT EXISTS idx_stages_session ON pipeline_stages(session_id, stage);
 CREATE INDEX IF NOT EXISTS idx_decisions_session ON decisions(session_id);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON admin_audit(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_developers_archived ON developers(archived_at);
