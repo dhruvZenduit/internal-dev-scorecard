@@ -3,9 +3,13 @@
 .env.*
 !.env.example
 backend/data
+backend/.venv
 **/node_modules
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
 dist
-backend/dist
 .git
 .vite
 *.log

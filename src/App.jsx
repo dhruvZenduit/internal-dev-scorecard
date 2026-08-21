@@ -52,7 +52,7 @@ export function App() {
       <main>
         <Notice kind="error">
           Cannot reach the DevScope backend: {status.error}. Start it with{' '}
-          <code>npm --prefix backend run dev</code>.
+          <code>python -m app.main</code> in <code>backend/</code>.
         </Notice>
       </main>
     );

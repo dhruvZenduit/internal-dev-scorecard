@@ -7,54 +7,56 @@ Full product definition: [PRD.md](PRD.md).
 
 The **frontend lives in the repository root** — `index.html`, `src/`, `vite.config.js`
 and the root `package.json` are the React/Vite dashboard. `backend/` and `collector/`
-are separate subprojects with their own `package.json`.
+are Python and have no Node dependency at all.
 
 ```
 .                        React + Vite dashboard — JavaScript (root package.json)
 ├── src/                 pages/, components/, lib/
-├── backend/             Express API, 4-stage scoring pipeline, SQLite — TypeScript
-│   ├── src/             *.ts sources (types.ts holds every row + pipeline shape)
-│   └── dist/            compiled output, gitignored — what production runs
-├── collector/           local session-log + git collector — JavaScript, no dependencies
+├── backend/             FastAPI, 4-stage scoring pipeline, SQLite — Python
+│   ├── app/             config, models, db/, routes/, services/, middleware/
+│   ├── seed.py          mock data, no API calls
+│   └── pyproject.toml   dependencies and lint config
+├── collector/           local session-log + git collector — Python, stdlib only
 └── docker-compose.yml   one container, one SQLite file
 ```
 
-**The backend is TypeScript** (strict mode, ESM, `NodeNext` resolution). The
-frontend and the collector stay plain JavaScript: the collector deliberately has
-zero dependencies and no build step, so a developer can read the one file that
-runs on their machine before running it.
+**The backend is Python** (FastAPI on uvicorn, Python 3.11+). The frontend stays
+plain JavaScript. The collector is a single Python file using **only the standard
+library** — no `pip install` on a developer machine, and one file to read before
+running it.
 
 ## Run it locally
 
-Two terminals. Node 20+.
+Two terminals. Python 3.11+ and Node 20+.
 
 ```bash
-# 1 — backend (TypeScript)
+# 1 — backend (Python)
 cd backend
 cp .env.example .env          # fill in ANTHROPIC_API_KEY and COLLECTOR_TOKEN
-npm install
-npm run seed                  # mock data + demo account (needs DEMO_MODE=true)
-npm run dev                   # tsx watch — http://localhost:4000
+python -m venv .venv
+.venv/Scripts/activate        # Windows;  source .venv/bin/activate on macOS/Linux
+pip install -e .              # add '.[dev]' for ruff + pytest
+python seed.py                # mock data + demo account (needs DEMO_MODE=true)
+python -m app.main            # http://localhost:4000
 
 # 2 — frontend (repo root)
 npm install
 npm run dev                   # http://localhost:5173
 ```
 
-Backend scripts:
+Backend commands (run from `backend/` with the venv active):
 
-| Script | What it does |
+| Command | What it does |
 |---|---|
-| `npm run dev` | `tsx watch src/app.ts` — runs the TypeScript directly, restarts on change |
-| `npm run typecheck` | `tsc --noEmit`; the gate to run before committing |
-| `npm run build` | `tsc` into `dist/`, then copies `db/schema.sql` beside the output |
-| `npm start` | `node dist/app.js` — what the container runs; needs a build first |
-| `npm run seed` / `seed:reset` | mock data via `tsx` (`seed:prod` runs the compiled copy) |
-| `npm run clean` | removes `dist/` |
+| `python -m app.main` | Start the server — what the container runs too |
+| `uvicorn app.main:app --reload` | Same server with auto-reload for development |
+| `python seed.py` | Mock data + demo account |
+| `python seed.py --reset` | Wipe audit rows first, then seed (passkeys survive) |
+| `ruff check .` | Lint; the gate to run before committing |
+| `ruff format .` | Apply the project's formatting |
 
-`schema.sql` is read at runtime relative to the running module, so
-`scripts/copy-assets.mjs` places it in `dist/db/` during the build — that one
-copy step is why `npm start` needs `npm run build` first.
+`app/db/schema.sql` is read at startup relative to the `app/db` package, so there
+is no build step and nothing to copy — the file ships as-is.
 
 The Vite dev server proxies `/api` to `http://localhost:4000`, so the browser only
 ever talks to one origin. Point it elsewhere with `DEVSCOPE_BACKEND`.
@@ -64,7 +66,7 @@ exists; after that every new passkey needs `INVITE_TOKEN` from `backend/.env`.
 
 ### Demo account and mock data
 
-Set `DEMO_MODE=true` in `backend/.env`, then `npm run seed` in `backend/`. The
+Set `DEMO_MODE=true` in `backend/.env`, then `python seed.py` in `backend/`. The
 login screen grows a **"Continue with the demo account"** button — no passkey, no
 authenticator, nothing to enrol — and the dashboard carries a standing banner
 saying the data is invented.
@@ -81,7 +83,7 @@ The demo door is deliberately narrow:
   returns 403, *and* any demo session already open is revoked on its next
   request. A passkey-free login can never read a colleague's audit.
 
-`npm run seed` writes six mock developers, each a case leadership has to tell
+`python seed.py` writes six mock developers, each a case leadership has to tell
 apart rather than six variants of "fine":
 
 | Mock developer | Role | What it shows |
@@ -99,8 +101,8 @@ unscored sessions — one `failed` with an error message, one still `received` �
 the Session Log shows those states. No mock score exceeds 9, because the scoring
 prompt calls 9+ exceptional and rare and the demo should not teach otherwise.
 
-It calls no API and costs nothing. `npm run seed:reset` wipes audit rows first
-and leaves enrolled passkeys alone.
+It calls no API and costs nothing. `python seed.py --reset` wipes audit rows
+first and leaves enrolled passkeys alone.
 
 ## Collect a real session
 
@@ -108,9 +110,11 @@ On a developer's own machine, with the Claude desktop app installed:
 
 ```bash
 cd collector
-node collect.js --project Zenduone --repo ../zenduone --role feature \
+python devscope_collect.py --project Zenduone --repo ../zenduone --role feature \
   --server http://localhost:4000 --token "$DEVSCOPE_TOKEN"
 ```
+
+It needs nothing but Python 3.11+ — no virtualenv, no dependencies to install.
 
 - `--dry-run` writes the exact payload to a file and sends nothing. Use it the
   first time on any machine so the developer can see precisely what leaves it.
@@ -124,11 +128,11 @@ node collect.js --project Zenduone --repo ../zenduone --role feature \
 
 **Task size** is taken from `--session`/payload if supplied, otherwise inferred:
 `small` ≤ 15 turns and ≤ 50 changed lines, `medium` ≤ 50 turns and ≤ 400 lines,
-`large` beyond that. Change it in `backend/src/routes/upload.ts` (`inferTier`).
+`large` beyond that. Change it in `backend/app/routes/upload.py` (`infer_tier`).
 
 ## The scoring pipeline
 
-`backend/src/services/scoring.ts` runs the four stages from the PRD against
+`backend/app/services/scoring.py` runs the four stages from the PRD against
 `claude-opus-5` with adaptive thinking and structured (`json_schema`) output, so
 every stage returns validated JSON rather than prose to parse:
 
@@ -140,7 +144,7 @@ every stage returns validated JSON rather than prose to parse:
    passive.
 4. **Episode Scoring** — the only stage that emits scores or coaching notes.
 
-Prompts live in `backend/src/services/prompts.ts`; the calibration rules (7 is
+Prompts live in `backend/app/services/prompts.py`; the calibration rules (7 is
 solid and unremarkable, 9+ is rare, no halo across axes) and the role-aware rules
 (feature work expects visible planning, bug fixes do not) are in that file.
 
@@ -195,17 +199,24 @@ otherwise fire a dozen Claude calls at once on a single-machine tool.
 
 ## Database
 
-SQLite via `better-sqlite3`, one file at `backend/data/devscope.sqlite`
-(`/data/devscope.sqlite` in the container). The PRD's four tables are in
-`backend/src/db/schema.sql` verbatim; everything else is additive — `uploads`
-(idempotency + status), `pipeline_stages` (audit trail), `decisions`, and the auth
-tables (`users`, `webauthn_credentials`, `webauthn_challenges`, `auth_sessions`).
+SQLite via the standard-library `sqlite3` module, one file at
+`backend/data/devscope.sqlite` (`/data/devscope.sqlite` in the container). The
+PRD's four tables are in `backend/app/db/schema.sql` verbatim; everything else is
+additive — `uploads` (idempotency + status), `pipeline_stages` (audit trail),
+`decisions`, and the auth tables (`users`, `webauthn_credentials`,
+`webauthn_challenges`, `auth_sessions`).
 
-Row types live in `backend/src/types.ts` and mirror `schema.sql` one-for-one — a
-type there that drifts from the SQL is a bug, so change both together.
-`better-sqlite3` hands back `unknown`, so every query goes through the typed
-`one<T>()` / `all<T>()` / `run()` helpers in `services/db.ts` and names the row
-shape it expects; those helpers also cache prepared statements.
+Domain shapes live in `backend/app/models.py` and mirror `schema.sql` one-for-one
+— a shape there that drifts from the SQL is a bug, so change both together. Every
+query goes through the `one()` / `all_rows()` / `run()` helpers in
+`app/db/store.py`, which share one connection behind one lock: SQLite is happy
+with that, and it keeps writes serialised whether they come from a request
+thread, the scoring worker, or the seed script.
+
+The schema is unchanged from the TypeScript build this replaced, so an existing
+`devscope.sqlite` keeps working — including `uploads.source_hash`, which is
+computed the same way, so transcripts uploaded before the rewrite still
+deduplicate.
 
 Back it up by copying the one file. It is gitignored.
 
@@ -217,10 +228,11 @@ docker compose up -d --build
 docker compose logs -f devscope
 ```
 
-The image is built in four stages: the root frontend, `tsc` for the backend, a
-production-only `npm install`, then a runtime stage that copies just
-`backend/dist`, production `node_modules`, the standards file, and the built
-frontend. **No TypeScript, `tsc`, or `tsx` ships in the runtime image.**
+The image is built in three stages: the root frontend (Node), the Python
+dependencies into a virtualenv, then a slim runtime stage that copies just that
+virtualenv, `backend/app`, the standards file, and the built frontend. **No Node
+toolchain and no build tools ship in the runtime image**, and it runs as a
+non-root user.
 
 The container binds to `127.0.0.1:4000` only. For remote access while
 prototyping, run Cloudflare Tunnel against `http://localhost:4000` and set
@@ -236,7 +248,8 @@ passkeys are bound to the origin, so a mismatch fails verification.
   developer machine.
 - Passkeys only — no password field exists. Session cookies are `httpOnly`,
   `SameSite=Lax`, and `Secure` outside localhost.
-- Helmet with a self-only CSP, rate limits on auth and upload routes,
+- A self-only CSP plus the usual hardening headers, sliding-window rate limits
+  (20/min on `/api/auth`, 30/min on the rest of `/api`), a 64 MB body cap,
   `no-new-privileges` on the container, non-root user, loopback-only port.
 - The collector shows the payload and asks before sending.
 - The demo account is off by default, stores no credential, and revokes itself

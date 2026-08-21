@@ -3,14 +3,22 @@
 .env.*
 !.env.example
 
-# dependencies
+# frontend dependencies
 node_modules/
-backend/node_modules/
-collector/node_modules/
 
-# builds: root frontend, and the compiled TypeScript backend
+# python: virtualenvs, bytecode, tool caches
+.venv/
+backend/.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# builds: the root frontend
 dist/
-backend/dist/
 .vite/
 
 # database — real developer data, never committed
@@ -21,12 +29,8 @@ backend/data/*.sqlite-wal
 # collector output
 devscope-payload.json
 collector/*.json
-!collector/package.json
 
 # os / editor
 .DS_Store
 Thumbs.db
 *.log
-
-# typescript incremental build info
-*.tsbuildinfo

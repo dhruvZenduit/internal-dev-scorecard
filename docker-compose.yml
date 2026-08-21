@@ -1,4 +1,4 @@
-# Single container: Express + the built root frontend + one SQLite file.
+# Single container: FastAPI + the built root frontend + one SQLite file.
 # Build context is the repo root because the frontend lives there.
 services:
   devscope:
@@ -15,7 +15,7 @@ services:
     env_file:
       - backend/.env
     environment:
-      NODE_ENV: production
+      APP_ENV: production
       SERVE_STATIC: "true"
       DB_FILE: /data/devscope.sqlite
     volumes:

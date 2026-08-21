@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ZenduIT DevScope — internal developer assessment dashboard (frontend lives in the repo root)",
+  "description": "ZenduIT DevScope — frontend. The backend and collector are Python (see backend/ and collector/)",
   "engines": {
     "node": ">=20"
   },
@@ -11,8 +11,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "backend": "npm --prefix backend run dev",
-    "seed": "npm --prefix backend run seed"
+    "backend": "cd backend && python -m app.main",
+    "seed": "cd backend && python seed.py"
   },
   "dependencies": {
     "react": "^18.3.1",
