@@ -44,6 +44,9 @@ WORKDIR /app
 COPY --from=deps /opt/venv /opt/venv
 COPY backend/app ./backend/app
 COPY backend/seed.py ./backend/seed.py
+# Shipped so the container itself can prove it reaches Ollama on the host:
+#   docker compose exec devscope python check_ollama.py
+COPY backend/check_ollama.py ./backend/check_ollama.py
 COPY backend/pyproject.toml ./backend/pyproject.toml
 COPY backend/standards ./backend/standards
 COPY --from=frontend /app/dist ./dist

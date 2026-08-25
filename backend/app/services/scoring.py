@@ -1,18 +1,20 @@
 """
 The 4-stage scoring pipeline.
 
-Runs server-side only — the API key never leaves this process, which is why the
-collector uploads instead of scoring.
+Runs server-side only — no credential and no transcript leaves this process,
+which is why the collector uploads instead of scoring.
+
+Which model answers is not this file's concern: every stage goes through the
+provider abstraction in `app.services.llm`, so the pipeline reads the same
+whether the answer came from the Claude API or from Ollama on the host.
 """
 
 from __future__ import annotations
 
-import json
-import re
+import logging
+import time
 from collections.abc import Callable, Sequence
-from typing import Any, Final, Literal, NamedTuple, TypeVar
-
-import anthropic
+from typing import Any, Final, NamedTuple
 
 from app.config import config
 from app.models import (
@@ -23,6 +25,8 @@ from app.models import (
     RoleType,
     StageName,
 )
+from app.services.errors import ScoringError, ScoringErrorCode
+from app.services.llm import ProviderResult, generate_structured
 from app.services.prompts import (
     DECISIONS_SCHEMA,
     EPISODE_SCHEMA,
@@ -35,145 +39,58 @@ from app.services.prompts import (
     narrative_prompt,
 )
 
-ScoringErrorCode = Literal["NO_API_KEY", "INPUT_TOO_LARGE", "REFUSAL", "BAD_OUTPUT"]
+log: Final = logging.getLogger("devscope.scoring")
 
-T = TypeVar("T")
+# Re-exported: callers have always imported the scoring failure type from here,
+# and it now lives in `errors` so providers can raise it without a cycle.
+__all__ = [
+    "ScoredEpisode",
+    "ScoringError",
+    "ScoringErrorCode",
+    "StageResult",
+    "run_decisions",
+    "run_episode",
+    "run_merge",
+    "run_narrative",
+    "score_episode",
+]
 
-
-class ScoringError(Exception):
-    """Raised for conditions the operator can act on, carrying a stable code."""
-
-    def __init__(self, message: str, code: ScoringErrorCode) -> None:
-        super().__init__(message)
-        self.message = message
-        self.code = code
-
-
-class StageResult(NamedTuple):
-    output: Any
-    usage: dict[str, int | None] | None
-    model: str
-
-
-_client: anthropic.Anthropic | None = None
+# What a stage returns is the provider's result, unchanged.
+StageResult = ProviderResult
 
 
-def _get_client() -> anthropic.Anthropic:
-    global _client
-    if not config.anthropic_api_key:
-        raise ScoringError(
-            "ANTHROPIC_API_KEY is not set. The scoring engine cannot run. Set it in backend/.env.",
-            "NO_API_KEY",
-        )
-    if _client is None:
-        _client = anthropic.Anthropic(api_key=config.anthropic_api_key)
-    return _client
+def _call_model(*, system: str, user: str, schema: JsonSchema, stage: StageName) -> StageResult:
+    """One stage against the configured provider, timed for the log.
 
-
-# Server-side refusal fallbacks are enabled by default (see README). If the
-# account or SDK rejects the beta, we drop it once and stay dropped.
-_use_fallbacks = True
-
-# Claude Opus 5 has a 1M-token context. Guard on a character estimate rather
-# than truncating a transcript silently — a truncated audit is a wrong audit.
-CHAR_BUDGET: Final = 3_200_000  # ~900k tokens at ~3.5 chars/token
-
-
-def _assert_fits(label: str, text: str) -> None:
-    if len(text) > CHAR_BUDGET:
-        raise ScoringError(
-            f"{label} is {len(text):,} characters, which exceeds the safe context budget "
-            f"({CHAR_BUDGET:,}). Re-run the collector with a narrower --since window or a "
-            "single session id rather than accepting a truncated audit.",
-            "INPUT_TOO_LARGE",
-        )
-
-
-def _extract_json(message: Any) -> Any:
-    text = "".join(block.text for block in message.content if block.type == "text").strip()
-
-    if not text:
-        raise ScoringError("Model returned no text content.", "BAD_OUTPUT")
-
+    The log line carries the stage, the provider, the model and the duration —
+    enough to debug a slow or failing run, and nothing from the transcript.
+    """
+    started = time.monotonic()
     try:
-        return json.loads(text)
-    except ValueError:
-        # Structured outputs should make this unreachable; salvage the outer object
-        # rather than losing a whole scoring run to a stray wrapper.
-        start = text.find("{")
-        end = text.rfind("}")
-        if start != -1 and end > start:
-            return json.loads(text[start : end + 1])
-        raise ScoringError(f"Model response was not JSON: {text[:200]}", "BAD_OUTPUT") from None
-
-
-def _is_beta_rejection(err: Exception) -> bool:
-    status = getattr(err, "status_code", None)
-    return status == 400 and bool(re.search(r"beta|fallback", str(err), re.IGNORECASE))
-
-
-def _usage_of(message: Any) -> dict[str, int | None] | None:
-    usage = getattr(message, "usage", None)
-    if usage is None:
-        return None
-    return {
-        "input_tokens": getattr(usage, "input_tokens", None),
-        "output_tokens": getattr(usage, "output_tokens", None),
-    }
-
-
-def _call_claude(*, system: str, user: str, schema: JsonSchema, stage: StageName) -> StageResult:
-    global _use_fallbacks
-
-    client = _get_client()
-    _assert_fits(f'Stage "{stage}" input', system + user)
-
-    base: dict[str, Any] = {
-        "model": config.model,
-        "max_tokens": 32000,
-        "system": system,
-        "messages": [{"role": "user", "content": user}],
-        "thinking": {"type": "adaptive"},
-        "output_config": {
-            "effort": config.effort,
-            "format": {"type": "json_schema", "schema": schema},
-        },
-    }
-
-    def attempt(with_fallbacks: bool) -> Any:
-        params = dict(base)
-        if with_fallbacks:
-            params["betas"] = ["server-side-fallback-2026-07-01"]
-            params["fallbacks"] = "default"
-        with client.beta.messages.stream(**params) as stream:
-            return stream.get_final_message()
-
-    try:
-        message = attempt(_use_fallbacks)
-    except anthropic.APIStatusError as err:
-        if not _use_fallbacks or not _is_beta_rejection(err):
-            raise
-        _use_fallbacks = False
-        message = attempt(False)
-
-    if message.stop_reason == "refusal":
-        category = getattr(message.stop_details, "category", None) or "unknown"
-        raise ScoringError(
-            f'Scoring stage "{stage}" was declined by the safety classifier ({category}).',
-            "REFUSAL",
+        result = generate_structured(system=system, user=user, schema=schema, stage=stage)
+    except ScoringError as err:
+        log.warning(
+            "stage=%s provider=%s duration=%.1fs result=failed code=%s",
+            stage,
+            config.llm_provider,
+            time.monotonic() - started,
+            err.code,
         )
-
-    return StageResult(
-        output=_extract_json(message),
-        usage=_usage_of(message),
-        model=message.model,
+        raise
+    log.info(
+        "stage=%s provider=%s model=%s duration=%.1fs result=validation_success",
+        stage,
+        config.llm_provider,
+        result.model,
+        time.monotonic() - started,
     )
+    return result
 
 
 def run_narrative(*, session: EpisodeMeta, transcript: str, git: object) -> StageResult:
     """Stage 1 — one call per raw session."""
     prompt = narrative_prompt(session=session, transcript=transcript, git=git)
-    return _call_claude(
+    return _call_model(
         system=prompt.system, user=prompt.user, schema=NARRATIVE_SCHEMA, stage="narrative"
     )
 
@@ -183,13 +100,13 @@ def run_merge(
 ) -> StageResult:
     """Stage 2 — only when the episode spans more than one session."""
     prompt = merge_prompt(narratives=narratives, role_type=role_type, project_name=project_name)
-    return _call_claude(system=prompt.system, user=prompt.user, schema=MERGE_SCHEMA, stage="merge")
+    return _call_model(system=prompt.system, user=prompt.user, schema=MERGE_SCHEMA, stage="merge")
 
 
 def run_decisions(*, transcript: str, role_type: RoleType) -> StageResult:
     """Stage 3 — decision classification over the raw transcript."""
     prompt = decisions_prompt(transcript=transcript, role_type=role_type)
-    return _call_claude(
+    return _call_model(
         system=prompt.system, user=prompt.user, schema=DECISIONS_SCHEMA, stage="decisions"
     )
 
@@ -203,7 +120,7 @@ def run_episode(
 ) -> StageResult:
     """Stage 4 — the only stage that emits scores or coaching notes."""
     prompt = episode_prompt(narrative=narrative, decisions=decisions, session=session, git=git)
-    return _call_claude(
+    return _call_model(
         system=prompt.system, user=prompt.user, schema=EPISODE_SCHEMA, stage="episode"
     )
 

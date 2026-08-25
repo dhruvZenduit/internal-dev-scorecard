@@ -12,8 +12,17 @@ services:
     # network. Remote access during prototyping goes through Cloudflare Tunnel.
     ports:
       - "127.0.0.1:4000:4000"
+    # ORIGIN and RP_ID come from here, and .env.example ships the dev values
+    # (the Vite server on :5173). This container serves the frontend itself, so
+    # they must name the URL the browser actually opens — http://localhost:4000,
+    # or the tunnel hostname. The app warns at startup when they disagree.
     env_file:
       - backend/.env
+    # Ollama runs on the host, never in this container (see README). On Docker
+    # Desktop host.docker.internal resolves already; this mapping is what makes
+    # the same OLLAMA_BASE_URL work on a Linux engine too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       APP_ENV: production
       SERVE_STATIC: "true"

@@ -28,6 +28,7 @@ from app.middleware.http import (
 from app.routes import auth as auth_routes
 from app.routes import data as data_routes
 from app.routes import upload as upload_routes
+from app.services.llm import provider_status
 from app.services.scoring import ScoringError
 from app.services.worker import shutdown as shutdown_worker
 
@@ -83,13 +84,27 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 def _announce() -> None:
     print(f"DevScope backend on http://localhost:{config.port}")
     print(f"  database        {config.db_file}")
-    print(f"  scoring model   {config.model} (effort {config.effort})")
-    if not config.anthropic_api_key:
-        print("  WARNING: ANTHROPIC_API_KEY unset — uploads will fail to score.")
+    if config.llm_provider == "ollama":
+        print(f"  scoring model   {config.ollama_model} via Ollama at {config.ollama_base_url}")
+        print(
+            f"                  thinking {'on' if config.ollama_thinking else 'off'}, "
+            f"num_ctx {config.ollama_num_ctx} — transcripts stay on this host"
+        )
+    else:
+        print(f"  scoring model   {config.model} (effort {config.effort}) via the Claude API")
+        if not config.anthropic_api_key:
+            print("  WARNING: ANTHROPIC_API_KEY unset — uploads will fail to score.")
+    if config.llm_fallback_provider:
+        print(
+            f"  WARNING: LLM_FALLBACK_PROVIDER={config.llm_fallback_provider} — a failed "
+            f"{config.llm_provider} call will be retried against it."
+        )
     if not config.collector_token:
         print("  WARNING: COLLECTOR_TOKEN unset — uploads are refused.")
     if not config.auth_enabled:
         print("  WARNING: AUTH_ENABLED=false — dashboard is unauthenticated.")
+    for warning in config.passkey_warnings():
+        print(f"  WARNING: {warning}")
 
 
 def create_app() -> FastAPI:
@@ -129,12 +144,16 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
+        status = provider_status()
         return {
             "ok": True,
-            "scoring_configured": bool(config.anthropic_api_key),
             "collector_configured": bool(config.collector_token),
             "auth_enabled": config.auth_enabled,
-            "model": config.model,
+            # The model that would score an upload right now, under whichever
+            # provider is configured. Kept as `model` because it always meant
+            # that; the llm_* fields say which provider it belongs to.
+            "model": status["llm_model"],
+            **status,
         }
 
     app.include_router(auth_routes.router, prefix="/api/auth")

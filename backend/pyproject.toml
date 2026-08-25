@@ -23,7 +23,12 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["app", "app.db", "app.routes", "app.services", "app.middleware"]
+packages = ["app", "app.db", "app.routes", "app.services", "app.services.llm", "app.middleware"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Tests import `tests.conftest` helpers, so `backend/` has to be on the path.
+pythonpath = ["."]
 
 [tool.ruff]
 line-length = 100

@@ -14,7 +14,10 @@ are Python and have no Node dependency at all.
 ├── src/                 pages/, components/, lib/
 ├── backend/             FastAPI, 4-stage scoring pipeline, SQLite — Python
 │   ├── app/             config, models, db/, routes/, services/, middleware/
+│   │   └── services/llm/  provider abstraction: anthropic or local ollama
+│   ├── tests/           provider selection, Ollama failures, pipeline shape
 │   ├── seed.py          mock data, no API calls
+│   ├── check_ollama.py  synthetic connectivity check for the local provider
 │   └── pyproject.toml   dependencies and lint config
 ├── collector/           local session-log + git collector — Python, stdlib only
 └── docker-compose.yml   one container, one SQLite file
@@ -52,8 +55,10 @@ Backend commands (run from `backend/` with the venv active):
 | `uvicorn app.main:app --reload` | Same server with auto-reload for development |
 | `python seed.py` | Mock data + demo account |
 | `python seed.py --reset` | Wipe audit rows first, then seed (passkeys survive) |
+| `python check_ollama.py` | Prove the local Ollama path works, with a synthetic prompt |
 | `ruff check .` | Lint; the gate to run before committing |
 | `ruff format .` | Apply the project's formatting |
+| `pytest` | Provider selection, Ollama failure modes, the pipeline's own shape |
 
 `app/db/schema.sql` is read at startup relative to the `app/db` package, so there
 is no build step and nothing to copy — the file ships as-is.
@@ -132,9 +137,12 @@ It needs nothing but Python 3.11+ — no virtualenv, no dependencies to install.
 
 ## The scoring pipeline
 
-`backend/app/services/scoring.py` runs the four stages from the PRD against
-`claude-opus-5` with adaptive thinking and structured (`json_schema`) output, so
-every stage returns validated JSON rather than prose to parse:
+`backend/app/services/scoring.py` runs the four stages from the PRD, each one
+returning validated JSON rather than prose to parse. Which model answers is a
+configuration decision, not the pipeline's concern: every stage goes through the
+provider abstraction in `backend/app/services/llm/`, which is either
+`claude-opus-5` with adaptive thinking and `json_schema` output, or a local model
+via Ollama (see [Local Ollama / Qwen scoring](#local-ollama--qwen-scoring)).
 
 1. **Session Narrative Analyzer** — separates what the developer decided from what
    Claude did autonomously. Every claim needs a quotable fragment.
@@ -163,6 +171,83 @@ Ankita to confirm it before the first real audit.
 
 Every stage's raw output is kept in `pipeline_stages`, so any score can be traced
 back to the evidence that produced it.
+
+## Local Ollama / Qwen scoring
+
+Scoring can run against a model on the machine itself instead of the Claude API.
+`LLM_PROVIDER` picks which, and nothing infers it:
+
+| `LLM_PROVIDER` | Where scoring happens | What leaves the host |
+|---|---|---|
+| `anthropic` (default) | Claude API | The transcript, to Anthropic |
+| `ollama` | Ollama on this host | Nothing |
+
+In `ollama` mode the Anthropic SDK is never even imported — `app/services/llm/__init__.py`
+is the whole of the decision, and `tests/test_provider_selection.py` asserts it.
+
+**Ollama runs on the host, never inside the DevScope container.**
+
+```
+Host machine
+├── Ollama ── qwen3:4b
+└── Docker Desktop ── DevScope container ──> host.docker.internal:11434
+```
+
+### Setup
+
+```bash
+# 1 — on the host
+ollama pull qwen3:4b
+ollama run qwen3:4b        # or just leave the Ollama service running
+
+# 2 — backend/.env
+LLM_PROVIDER=ollama
+OLLAMA_BASE_URL=http://host.docker.internal:11434   # localhost outside Docker
+OLLAMA_MODEL=qwen3:4b
+OLLAMA_THINKING=false
+OLLAMA_NUM_CTX=32768
+OLLAMA_TIMEOUT_SECONDS=900
+
+# 3 — start DevScope
+docker compose up -d --build
+
+# 4 — confirm the provider
+curl -s localhost:4000/api/health     # llm_provider=ollama, llm_local=true
+
+# 5 — prove the container can reach the model, with a synthetic prompt
+docker compose exec devscope python check_ollama.py
+```
+
+`check_ollama.py` verifies connectivity, model availability, a valid response and
+structured-output parsing. It writes no audit data. Run it from `backend/` with
+the venv active to test the same path outside Docker.
+
+Then look at mock data (`DEMO_MODE=true` and `python seed.py` — seeding calls no
+model at all, under either provider), and only after that upload a real session.
+
+### What to expect
+
+`OLLAMA_THINKING=false` is the default because Qwen thinks by default and it is
+slow on modest hardware. DevScope scores from quoted evidence, not from a
+reasoning trace, so nothing is lost by turning it off.
+
+A 4B model on integrated graphics is still slow: on the reference machine (31 GB
+RAM, Intel integrated graphics) a single stage on a ~400-token input took about
+4½ minutes. A real four-stage episode takes considerably longer, and
+`OLLAMA_TIMEOUT_SECONDS` is per stage — raise it before scoring anything large.
+
+`OLLAMA_NUM_CTX` is the context window asked of Ollama. The backend refuses an
+upload whose prompt would not fit rather than letting Ollama drop the overflow
+silently: a truncated transcript still scores, it just scores the wrong thing.
+The fix is a narrower `--since` or fewer `--max-sessions` on the collector, or a
+larger window if the host has the memory.
+
+Structured output is constrained by handing Ollama the same JSON Schema the
+Claude path uses, and then validated locally (`app/services/llm/validate.py`)
+before the result reaches the pipeline. Output that does not match gets exactly
+one corrective retry, then the stage fails and the upload is marked `failed`
+with the reason. There is no silent fallback to Anthropic: `LLM_FALLBACK_PROVIDER`
+defaults to `none`, and anything else has to be set deliberately.
 
 ## Score visibility
 
@@ -243,7 +328,8 @@ passkeys are bound to the origin, so a mismatch fails verification.
 
 - Nothing leaves company infrastructure. The collector's only network call is to
   the internal backend; the backend's only outbound call is to the Claude API for
-  scoring.
+  scoring — and with `LLM_PROVIDER=ollama` there is no outbound call at all, only
+  a request to Ollama on the host.
 - `ANTHROPIC_API_KEY` lives in `backend/.env` (gitignored) and never reaches a
   developer machine.
 - Passkeys only — no password field exists. Session cookies are `httpOnly`,
